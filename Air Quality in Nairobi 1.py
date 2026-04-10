@@ -116,3 +116,6 @@ df.head()
 
 
 
+
+# Air Quality in Nairobi 1 & 2 have been committed alongside the capstone assignment (Air Quality in Dar es Salaam TZ)
+# Watch out for Air Quality for Nairobi 3 & 4.
