@@ -1,118 +1,135 @@
-from pprint import PrettyPrinter
-
+import matplotlib.pyplot as plt
 import pandas as pd
-from IPython.display import VimeoVideo
+import plotly.express as px
+import pytz
 from pymongo import MongoClient
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error
 
+          # PREPARE DATA
 
-# NOTE THAT: Before we can do anything else, we need to bring in pandas (which we won't use until the very end), pprint (a module that lets us see the data in an understandable way),
-# and PyMongo (a library for working with MongoDB databases).
+  # IMPORT
 
-# Data comes to us in lots of different ways, and one of those ways is in a database. A database is a collection of data.
-# A database server is where the database resides; it can be accessed using a client.
-# Without a client, a database is just a collection of information that we can't work with, because we have no way in.
-
-pp = PrettyPrinter(indent=2)                          # We use PrettyPrinter to make the information (usually in dictionary format) in the MongoDB database, cleaner to read
-client = MongoClient(host="localhost", port=27017)    # host="localhost" only if the server is your own machine, otherwise, locate it in the cloud server provided, something like:
-                                                        # host = "192.60.3.2"
-
-# Semi-structured Data
-# Databases are designed to work with either structured data or semi-structured data. In this part of the course, we're going to be working with databases that contain semi-structured data.
-# Data is semi-structured when it has some kind of organizing logic, but that logic can't be displayed using rows and columns.
-# Your email account contains semi-structured data if it’s divided into sections like Inbox, Sent, and Trash.
-# If you’ve ever seen tweets from Twitter grouped by hashtag, that’s semi-structured data too. Semi-structured data is also used in sensor readings, which is what we'll be working with here.
-
-pp.pprint(list(client.list_databases()))    # list_databases is an iterator, it helps us pull out only the
-                                            #  needed items, their names, and sizes on disk; per time
-
-db = client["air-quality"]
-for collection in list(db.list_collections()):
-    print(collection["name"])                 # To view only the names of each of the collections in the database
-                                           # Note "list_collections()" is also an iterator
-
-
-list(db.list_collections())[2]   # To view the various properties of the collection we're interested in
-
+# Connecting to database
+client = MongoClient(host="localhost", port=27017)
+db  = client["air-quality"]
 nairobi = db["nairobi"]
 
-nairobi.count_documents({})     # How many documents are there in the nairobi collection
-                                    # Why embed the {} in the (), is it also an argument?
+# Creating a wrangle function to clean the data
+def wrangle(collection):
+  results = collection.find(
+      {
+          "metadata.site": 29,
+          "metadata.measurement": "P2"
+      },
+      projection = {"P2": 1, "timestamp": 1, "_id": 0}
+  )                                                                     # accessing the collection to specify which metadata site and reading to prepare for ML operations
+  df = pd.DataFrame(results).set_index("timestamp")                     # To set the dictionary ("result") into pandas to be read in DataFrame format
 
-result = nairobi.find_one({})     # Here, we want to know how: How does a document look in this collection?
-pp.pprint(result)                           # Again, what is it about this {}? It appears it's common with all the
-                                               # methods that have to do with Mongodb-related documents
+  df.index = df.index.tz_localize("UTC").tz_convert("Africa/Nairobi")   # To localize and convert the timezone to Nairobi timezone
 
-# To know how many sites are there in the metadata of this collection
+  df = df[df["P2"] < 500]                                               # To remove outliers
 
-nairobi.distinct("metadata.site")
+  df = df.resample("1H").mean().fillna(method=ffill).to_frame()         # Set the timestamp to 1 hr intervals for more effective PM 2.5 reading, and forward fill the NaN created in the process
+                                                                        # and set the result back to dataframe
+  df["P2.L1"] = df["P2"].shift(1)                                       # Create a new feature P2.L1 from the target P2 by lagging the timestamp by 1hr
 
-# To know which of these sites above we should work with
-site_6 = nairobi.count_documents({"metadata.site": 6})
-site_29 = nairobi.count_documents({"metadata.site": 29})
-print("Documents from site 6:", site_6)
-print("Documents from site 29:", site_29)       # What if we have hundreds of sites, doing this'll be laborious
-                                                    # See better way as in the cell below
+  df.dropna(inplace=True)                                               # Drop the NaN created in the process
 
-
-# If you have many metadata sites, this is a much easier way to get the information in them
-
-result = nairobi.aggregate(
-    [
-        {"$group": {"_id": "$metadata.site", "count": {"$count": {}}}}
-    ]
-)
-pp.pprint(list(result))
+  return df
 
 
-# This shows us which distinct measurements in the collections exists, apart from temperature
-# so we'd know which one of them to work with
-
-nairobi.distinct("metadata.measurement")
-
-result = nairobi.find({"metadata.measurement": "P2"}).limit(3)
-pp.pprint(list(result))
-
-
-result = nairobi.aggregate(
-    [
-        {"$group": {"_id": "$metadata.measurement", "count": {"$count": {}}}}
-    ]
-)
-pp.pprint(list(result))
-
-
-result = nairobi.aggregate(
-    [
-        {"$match": {"metadata.site": 6}},
-        {"$group": {"_id": "$metadata.measurement", "count": {"$count": {}}}}
-    ]
-)
-pp.pprint(list(result))
-
-
-# For site 29
-
-result = nairobi.aggregate(
-    [
-        {"$match": {"metadata.site": 29}},
-        {"$group": {"_id": "$metadata.measurement", "count": {"$count": {}}}}
-    ]
-)
-pp.pprint(list(result))
-
-# Import
-
-result = nairobi.find(
-    {"metadata.site": 29, "metadata.measurement": "P2"},
-    projection={"P2": 1, "timestamp": 1, "_id": 0}
-)
-pp.pprint(result.next())
-
-# Read records from your result into the DataFrame df. Be sure to set the index to "timestamp".
-
-df = pd.DataFrame(result).set_index("timestamp")
+df = wrangle(nairobi)
+df.shape
 df.head()
 
+# EXPLORE
+
+# Creating a box plot for PM 2.5 reading
+fig, ax = plt.subplots(figsize=(15, 6))
+
+df["P2"].plot(kind="box", title="Distribution of PM2.5 Readings", vert=False, ax=ax)
+
+# Creating a line plot for PM 2.5 reading
+fig, ax = plt.subplots(figsize=(15, 6))
+
+df["P2"].plot(kind="line", xlabel="Time", ylabel="PM2.5", title="PM2.5 Time Series", ax=ax)
+
+# Note: You don't have to include the 'kind="line"' statement.
+# Pandas will automatically find out it's a line plot if no argument is passed.
+
+# Plotting the rolling average of PM 2.5 reading
+fig, ax = plt.subplots(figsize=(15, 6))
+
+df["P2"].rolling(168).mean().plot(xlabel="Timestamp", ylabel="PM2.5", title="Weekly Rolling Average", ax=ax);
+
+# AUTOCORRELATION: Correlation between PM 2.5 reading and itself by an hour lag
+fig, ax = plt.subplots(figsize=(6, 6))
+
+ax.scatter(x=df["P2.L1"], y=df["P2"]),
+ax.plot([0, 120], [0, 120], linestyle="--", color="orange")
+plt.xlabel("P2.L1"),
+plt.ylabel("P2"),
+plt.title("PM 2.5 Autocorrelation");
+
+        # SPLIT
+# Vertical Split
+target = "P2"
+y = df[target]
+X = df.drop(columns=target)
+y.head()
+
+# Train-Test Split for TIME SERIES (Horizontal Split)
+cutoff = int(len(y) * 0.8)
+
+X_train, y_train = X.iloc[:cutoff], y.iloc[:cutoff]
+X_test, y_test = X.iloc[cutoff:], y.iloc[cutoff:]
+
+
+          # BUILD MODEL
+# BASELINE
+# Calculating the baseline mae for the model
+y_pred_baseline = [y_train.mean()] * len(y_train)
+mae_baseline = mean_absolute_error(y_pred_baseline, y_train)
+
+print("Mean P2 Reading:", round(y_train.mean(), 2))
+print("Baseline MAE:", round(mae_baseline, 2))
+
+# ITERATE
+# Instantiating a LinearRegression model, and fitting it to the training data created above.
+model = LinearRegression()
+model.fit(X_train, y_train)
+
+# EVALUATE
+# Calculate the training and test mean absolute error for your model.
+training_mae = mean_absolute_error(y_train, model.predict(X_train))
+test_mae = mean_absolute_error(y_test, model.predict(X_test))
+print("Training MAE:", round(training_mae, 2))
+print("Test MAE:", round(test_mae, 2))
+
+# COMMUNICATE RESULT
+# Extract the intercept and coefficient from your model.
+intercept = model.intercept_.round(2)
+coefficient = model.coef_.round(2)[0]
+
+print(f"P2 = {intercept} + ({coefficient} * P2.L1)")
+
+# Testing my predictive model
+df_pred_test = pd.DataFrame(
+    {
+        "y_test": y_test,
+        "y_pred": model.predict(X_test)
+    }
+)
+df_pred_test.head()
+
+# Visualizing the prediction
+fig = px.line(df_pred_test, labels="P2")
+fig.show()
 
 
 
+
+
+
+# Watch out for chapters 3, 4, and the final project on Air Quality at Dar es Salaam
